@@ -23,7 +23,10 @@ var ZotExtractPreferences = {
         this.contextWindowReadout = document.getElementById('contextWindowReadout');
         this.checkContextButton = document.getElementById('checkContextWindow');
         this.concurrentRequestsInput = document.getElementById('concurrentRequests');
-        this.reasoningEffortInput = document.getElementById('reasoningEffort');
+        this.generationInputs = {};
+        for (const key of Object.keys(ZotExtractProviderSettings.generationSettings())) {
+            this.generationInputs[key] = document.getElementById(key);
+        }
         this.maxTextCharactersInput = document.getElementById('maxTextCharacters');
         this.wholePromptTemplateInput = document.getElementById('wholePromptTemplate');
         this.chunkPromptTemplateInput = document.getElementById('chunkPromptTemplate');
@@ -50,6 +53,10 @@ var ZotExtractPreferences = {
         this.populateProviderInputs(provider);
 
         const saveProvider = () => {
+            const generation = {};
+            for (const [key, input] of Object.entries(this.generationInputs)) generation[key] = input.value;
+            const sameModel = this.state.provider?.model === this.modelInput.value.trim()
+                && this.state.provider?.baseUrl === this.baseUrlInput.value.trim();
             this.state.provider = ZotExtractProviderSettings.save({
                 name: this.providerNameInput.value.trim(),
                 model: this.modelInput.value.trim(),
@@ -60,13 +67,16 @@ var ZotExtractPreferences = {
                 maxContextWindowTokens: this.state.provider?.maxContextWindowTokens || 0,
                 contextWindowSource: this.state.provider?.contextWindowSource || '',
                 concurrentRequests: Math.max(1, Math.min(16, Number(this.concurrentRequestsInput.value) || 4)),
-                reasoningEffort: this.reasoningEffortInput.value,
+                ...generation,
+                reasoningOptions: sameModel ? this.state.provider.reasoningOptions : [],
+                maxOutputTokens: sameModel ? this.state.provider.maxOutputTokens : 0,
                 maxTextCharacters: ZotExtractProviderSettings.normalizeMaxTextCharacters(this.maxTextCharactersInput.value),
                 systemPrompt: this.systemPromptInput.value.trim(),
                 wholePromptTemplate: this.wholePromptTemplateInput.value.trim() || ZotExtractProviderSettings.defaultWholePromptTemplate,
                 chunkPromptTemplate: this.chunkPromptTemplateInput.value.trim() || ZotExtractProviderSettings.defaultChunkPromptTemplate
             });
             this.updateContextWindowReadout(this.state.provider);
+            this.updateGenerationInfo(this.state.provider);
         };
 
         [
@@ -76,13 +86,18 @@ var ZotExtractPreferences = {
             this.apiKeyInput,
             this.timeoutSecondsInput,
             this.concurrentRequestsInput,
-            this.reasoningEffortInput,
             this.maxTextCharactersInput,
             this.systemPromptInput,
             this.wholePromptTemplateInput,
             this.chunkPromptTemplateInput
         ].forEach(el => el.addEventListener('input', saveProvider));
-        this.reasoningEffortInput.addEventListener('change', saveProvider);
+        for (const [key, input] of Object.entries(this.generationInputs)) {
+            input.addEventListener('input', saveProvider);
+            input.addEventListener('change', () => {
+                saveProvider();
+                if (input.type === 'number') input.value = this.state.provider[key] || '';
+            });
+        }
         this.contextWindowTokensInput.addEventListener('input', () => {
             this.state.provider = {
                 ...(this.state.provider || {}),
@@ -104,12 +119,46 @@ var ZotExtractPreferences = {
         this.systemPromptInput.value = provider.systemPrompt || '';
         this.contextWindowTokensInput.value = provider.contextWindowTokens || '';
         this.concurrentRequestsInput.value = provider.concurrentRequests || 4;
-        this.reasoningEffortInput.value = provider.reasoningEffort || '';
+        const generation = ZotExtractProviderSettings.generationSettings(provider);
+        for (const [key, input] of Object.entries(this.generationInputs)) input.value = generation[key] || '';
+        this.updateGenerationInfo(provider);
         this.maxTextCharactersInput.value = provider.maxTextCharacters || ZotExtractProviderSettings.defaultMaxTextCharacters;
         this.wholePromptTemplateInput.value = provider.wholePromptTemplate || ZotExtractProviderSettings.defaultWholePromptTemplate;
         this.chunkPromptTemplateInput.value = provider.chunkPromptTemplate || ZotExtractProviderSettings.defaultChunkPromptTemplate;
         this.updateContextWindowReadout(provider);
         this.updateModelOptions();
+    },
+
+    updateGenerationInfo(provider) {
+        for (const stage of ['selector', 'answer']) {
+            const plan = ZotExtractProviderSettings.generationPlan(provider, stage);
+            const input = this.generationInputs[stage + 'ReasoningTokens'];
+            input.disabled = !plan.extra;
+            input.placeholder = plan.extra ? 'Auto (' + plan.extra.toLocaleString() + ')' : 'Off';
+            const notes = [plan.total.toLocaleString() + ' tokens total.'];
+            if (plan.control === 'unavailable') {
+                notes.push('This model has no configurable reasoning.');
+            } else if (plan.control === 'default') {
+                notes.push('No off switch is known for this endpoint. The server decides.');
+            } else if (!plan.effort) {
+                notes.push('The provider chooses the reasoning level.');
+            } else if (plan.control === 'toggle') {
+                notes.push('Requesting reasoning on. This model has no effort levels.');
+            } else if (plan.effort !== plan.requested) {
+                notes.push('This model uses ' + plan.effort + ' for that setting.');
+            } else if (plan.effort === 'none') {
+                notes.push('Requesting reasoning off.');
+            }
+            if (plan.budget) {
+                notes.push('Requesting a reasoning budget of ' + plan.budget.toLocaleString() + ' tokens.');
+            } else if (plan.extra) {
+                notes.push('Reasoning and visible text share this limit.');
+            }
+            if (plan.total < plan.extra + plan.output) {
+                notes.push('Reduced to fit the model or context window.');
+            }
+            document.getElementById(stage + 'GenerationInfo').textContent = notes.join(' ');
+        }
     },
 
     modelOptionValues(models = []) {
@@ -647,6 +696,7 @@ var ZotExtractPreferences = {
         const id = provider.id || this.inferProviderId(provider);
         const known = ZotExtractProviderSettings.knownContextForModel(provider.model);
         if (known && !this.isLocalUrl(provider.baseUrl)) return known;
+        if (!this.isLocalUrl(provider.baseUrl) && id !== 'openrouter') return {};
         if (id === 'lm-studio') return this.detectLmStudioContext(provider, options);
         if (id === 'ollama') return this.detectOllamaContext(provider);
         if (id === 'llama-cpp') return this.detectLlamaCppContext(provider);
@@ -710,6 +760,7 @@ var ZotExtractPreferences = {
                         return {
                             contextWindowTokens: loadedContext,
                             maxContextWindowTokens: maxContext || loadedContext,
+                            reasoningOptions: ZotExtractProviderSettings.lmStudioReasoningOptions(model, modelId),
                             contextWindowSource: 'LM Studio loaded model context'
                         };
                     }
@@ -748,7 +799,7 @@ var ZotExtractPreferences = {
 
     findLmStudioModel(data, modelId, kind) {
         const models = kind === 'v1' ? (data.models || []) : (data.data || []);
-        return models.find(model => [model.id, model.key, model.display_name].filter(Boolean).includes(modelId))
+        return models.find(model => [model.id, model.key, model.display_name, ...(model.loaded_instances || []).map(x => x.id)].filter(Boolean).includes(modelId))
             || models.find(model => model.loaded_context_length || model.loaded_instances?.length)
             || models[0];
     },
@@ -767,6 +818,7 @@ var ZotExtractPreferences = {
             return {
                 contextWindowTokens: context || 0,
                 maxContextWindowTokens: context || 0,
+                reasoningOptions: ZotExtractProviderSettings.reasoningOptions(data?.thinking?.values),
                 contextWindowSource: context ? 'Ollama model metadata' : ''
             };
         } catch (_) {
@@ -891,6 +943,10 @@ var ZotExtractPreferences = {
         const existingContext = Number(this.contextWindowTokensInput.value) || 0;
         this.state.provider = {
             ...(this.state.provider || {}),
+            model: this.modelInput.value.trim(),
+            baseUrl: this.baseUrlInput.value.trim(),
+            reasoningOptions: info.reasoningOptions || [],
+            maxOutputTokens: info.maxOutputTokens || 0,
             contextWindowTokens: info.contextWindowTokens || existingContext,
             maxContextWindowTokens: info.maxContextWindowTokens || this.state.provider?.maxContextWindowTokens || 0,
             contextWindowSource: source || info.contextWindowSource || ''

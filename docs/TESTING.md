@@ -92,6 +92,10 @@ Then set the ZotExtract API base URL to `http://127.0.0.1:8789/v1`.
 
 ### Pinning a specific Zotero release line
 
+The virtual display defaults to 2560×1440 for Zotero 7 and 2560×1080 for Zotero 8–10.
+The shorter display gives the 12-question grid room to scroll in a native session tab.
+You can override the display with `XVFB_SCREEN`. If all rows fit, the scrolling check fails.
+
 ```bash
 bash scripts/run-zotero-version-smoke.sh 7.0.32
 bash scripts/run-zotero-version-smoke.sh 8.0.4
@@ -164,7 +168,7 @@ Desktop WSL integration and rerun it.
     filters must show the overview beside the library sidebar without creating tabs. Close one
     session tab and reopen it; deleting a session must close only that session's tab.
 15. Confirm full-text results cite line IDs such as `L000123`; all full-text papers should first scan line-numbered evidence context, with oversized papers using overlapping windows, and then answer from the collected evidence.
-16. Open advanced settings and confirm reasoning effort defaults to **None**, remains configurable, and the full-text character cap defaults to 400,000 and is editable.
+16. Open **Reasoning and output tokens**. On a fresh profile the selector starts at **Off** and the answer at **Low**, with 1,024 output tokens per evidence window and 2,048 per answer. Change the answer to **Medium**, edit the extra tokens, and reopen Settings. Check that the selector retained its settings. In advanced settings confirm the full-text character cap defaults to 400,000 and is editable.
 17. Confirm the final-answer and evidence-collection prompt templates are editable and use `{{question}}` / `{{context}}` placeholders.
 18. Resize a paper column and a question row, reopen the session, and confirm the dimensions persist.
 19. Start a batch of 2-3 items and confirm progress, skips, and errors are understandable.

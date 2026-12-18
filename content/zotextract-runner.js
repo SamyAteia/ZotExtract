@@ -64,7 +64,7 @@ var ZotExtractRunner = {
                 }, promptText, runState, { forceSliding: true });
                 source.warnings = preparedContext.warnings || [];
                 try {
-                    answer = await this.callWithProgress(provider, preparedContext.text, promptText, runState);
+                    answer = await this.callWithProgress(retryProvider, preparedContext.text, promptText, runState);
                 } catch (retryError) {
                     if (!this.isContextSizeError(retryError)) throw retryError;
                     preparedContext = this.metadataOnlyFallbackContext({
@@ -235,7 +235,7 @@ var ZotExtractRunner = {
             const directInfo = await this.requestInputTokenInfo(provider, context?.text || '', promptText);
             const directTotal = directInfo.tokens + this.maxCompletionTokens(provider);
             if (!context?.fullText) return { ...directInfo, totalTokens: directTotal, mode: 'metadata-only', plannedPrompts: 1 };
-            const budgetTokens = this.contextBudgetTokens(provider, promptText);
+            const budgetTokens = this.contextBudgetTokens(this.selectorProvider(provider), promptText);
             const lines = context.lineSourceMap?.records?.length ? context.lineSourceMap.records : this.lineNumberText(context.fullText);
             const scanInfo = await this.estimateSlidingScanRequestTokens(provider, lines, promptText, budgetTokens);
             return scanInfo.totalTokens ? scanInfo : { ...directInfo, totalTokens: directTotal, mode: 'metadata-only', plannedPrompts: 1 };
@@ -246,10 +246,7 @@ var ZotExtractRunner = {
             const windows = plan.windows || [];
             if (!windows.length) return { tokens: 0, totalTokens: 0, exact: false, method: 'none', mode: 'metadata-only', plannedPrompts: 1 };
 
-            const scanProvider = {
-                ...provider,
-                maxCompletionTokens: Math.min(this.maxCompletionTokens(provider), 500)
-            };
+            const scanProvider = this.selectorProvider(provider);
             const candidates = windows
                 .slice()
                 .sort((a, b) => String(b.text || '').length - String(a.text || '').length)

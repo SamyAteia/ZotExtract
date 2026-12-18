@@ -24,7 +24,11 @@ PROVIDER_REASONING_EFFORT="${ZOTEXTRACT_PROVIDER_REASONING_EFFORT:-}"
 FIXTURE_MANIFEST="${ZOTEXTRACT_E2E_FIXTURE_MANIFEST:-}"
 DIRECT_SESSION_START="${ZOTEXTRACT_E2E_DIRECT_SESSION_START:-0}"
 PROFILE_INSTALL_FALLBACK="${ZOTEXTRACT_E2E_PROFILE_INSTALL_FALLBACK:-1}"
-XVFB_SCREEN="${XVFB_SCREEN:-2560x1440x24}"
+# The native session tab fits all 12 fixture rows at 1440p. Keep a scroll range for the PDF return check.
+case "${ZOTERO_VERSION:-}" in
+  8.*|9.*|10.*) XVFB_SCREEN="${XVFB_SCREEN:-2560x1080x24}" ;;
+  *) XVFB_SCREEN="${XVFB_SCREEN:-2560x1440x24}" ;;
+esac
 if [ "$REAL_PROVIDER" = "1" ]; then
   SINGLE_RESULT_WAIT="${ZOTEXTRACT_SINGLE_RESULT_WAIT_SECONDS:-900}"
   MULTI_RESULT_WAIT="${ZOTEXTRACT_MULTI_RESULT_WAIT_SECONDS:-1800}"
@@ -206,7 +210,7 @@ open_plugins_manager_from_tools() {
 open_install_file_picker() {
   local picker_pattern="Select (add-on|plugin) to install|Select Add-on to Install|Open File|File Upload"
   local gear_pos gear_x gear_y
-  for gear_pos in "1738 464" "1738 344" "1738 194" "1418 344" "1418 194" "1057 194" "1096 194" "1378 344"; do
+  for gear_pos in "$plugin_gear" "1738 464" "1738 344" "1738 194" "1418 344" "1418 194" "1057 194" "1096 194" "1378 344"; do
     gear_x="${gear_pos% *}"
     gear_y="${gear_pos#* }"
     focus_window "Plugins Manager"
@@ -485,8 +489,8 @@ verify_uninstalled_extension() {
 const fs = require('fs');
 const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const addon = (data.addons || []).find(a => a.id === 'zotextract@nfdixcs.org');
-if (addon && addon.active !== false && addon.userDisabled !== true && addon.pendingUninstall !== true) {
-  console.error(`ZotExtract still appears enabled after uninstall: ${JSON.stringify({
+if (addon) {
+  console.error(`ZotExtract is still registered after uninstall: ${JSON.stringify({
     active: addon.active,
     userDisabled: addon.userDisabled,
     appDisabled: addon.appDisabled,
@@ -553,7 +557,7 @@ Generated: $(date -Is)
 - Provider base URL: $PROVIDER_BASE_URL
 - Provider reasoning effort: ${PROVIDER_REASONING_EFFORT:-provider default}
 - Network note: runtime uses the wrapper's Docker network setting; fake-provider mode binds to container-local 127.0.0.1.
-- Xvfb screen: ${XVFB_SCREEN:-2560x1440x24}
+- Xvfb screen: $XVFB_SCREEN
 
 REPORT
 
@@ -637,6 +641,7 @@ single_row_y=216
 multi_row_y=246
 single_action_y=547
 multi_action_y=554
+plugin_gear="1697 464"
 plugin_actions_x=1044
 plugin_actions_y=305
 remove_action_x=951
@@ -646,6 +651,7 @@ confirm_remove_y=489
 case "${ZOTERO_VERSION:-}" in
   8.*|9.*|10.*)
     multi_action_y=577
+    plugin_gear="1738 284"
     plugin_actions_x=1406
     plugin_actions_y=452
     remove_action_x=1280
@@ -654,7 +660,23 @@ case "${ZOTERO_VERSION:-}" in
     confirm_remove_y=650
     ;;
 esac
-case "${XVFB_SCREEN:-}" in
+case "$XVFB_SCREEN" in
+  2560x1080x*)
+    plugin_actions_x=1726
+    plugin_actions_y=392
+    remove_action_x=1600
+    remove_action_y=427
+    confirm_remove_x=1458
+    confirm_remove_y=590
+    ;;
+  2560x1440x*)
+    plugin_actions_x=1685
+    plugin_actions_y=575
+    remove_action_x=1559
+    remove_action_y=610
+    confirm_remove_x=1458
+    confirm_remove_y=770
+    ;;
   25*|2560x*)
     plugin_actions_x=1726
     plugin_actions_y=452
@@ -683,7 +705,8 @@ capture_ui "03-plugins-manager-empty"
 
 installed_via_profile=0
 if open_install_file_picker; then
-  focus_window "Select (add-on|plugin) to install|Select Add-on to Install|Open File|File Upload"
+  picker_pattern="Select (add-on|plugin) to install|Select Add-on to Install|Open File|File Upload"
+  focus_window "$picker_pattern"
   sleep 1
   capture_ui "05-install-file-picker"
 
@@ -694,6 +717,18 @@ if open_install_file_picker; then
   capture_ui "06-install-file-path"
   xdotool key Return
   sleep 5
+  # GTK can still be loading the file list when it first accepts focus.
+  if wait_for_window "$picker_pattern" 1; then
+    focus_window "$picker_pattern"
+    xdotool key ctrl+l
+    sleep 1
+    xdotool key ctrl+a
+    type_text "$EXTENSION_XPI"
+    sleep 1
+    capture_ui "06b-install-file-path-retry"
+    xdotool key Return
+    sleep 5
+  fi
   focus_window "Plugins Manager"
   capture_ui "07-plugin-installed-enabled"
 
@@ -941,6 +976,12 @@ if [ "$remove_dialog_opened" = "1" ]; then
     sleep 3
     focus_window "Plugins Manager"
     capture_ui "33-plugin-uninstalled"
+    # Closing the manager commits the removal while Zotero is still running.
+    wmctrl -c "Plugins Manager"
+    for _ in $(seq 1 10); do
+      [ -e "$PROFILE/extensions/zotextract@nfdixcs.org.xpi" ] || break
+      sleep 1
+    done
   else
     log "Remove confirmation did not close; falling back to isolated profile cleanup"
     uninstall_fallback=1
@@ -969,7 +1010,7 @@ if [ "$uninstall_fallback" = "1" ]; then
 JSON
 else
   wait_for_file "$PROFILE/extensions.json" 20 || fail "Zotero did not write extensions.json after uninstall."
-  verify_uninstalled_extension > "$ARTIFACTS/uninstall-check.json" || fail "ZotExtract still appears enabled after GUI uninstall."
+  verify_uninstalled_extension > "$ARTIFACTS/uninstall-check.json" || fail "ZotExtract is still registered after GUI uninstall."
 fi
 
 echo >> "$report"

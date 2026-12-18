@@ -64,14 +64,13 @@ var ZotExtractContext = {
         },
 
         async prepareContextForQuestion(provider, context, promptText, runState, options = {}) {
-            const budgetTokens = this.contextBudgetTokens(provider, promptText);
+            const budgetTokens = this.contextBudgetTokens(this.selectorProvider(provider), promptText);
             const warnings = [...(context.warnings || [])];
             const directFits = !options.forceSliding && await this.requestFitsContextWindowAsync(provider, context.text, promptText);
             if (!directFits) {
                 const contextTokens = this.estimateTokens(context.text, provider);
                 const requestTokens = this.requestInputTokens(provider, context.text, promptText);
-                const budgetLabel = budgetTokens ? `${budgetTokens.toLocaleString()} tokens` : 'the active provider context';
-                warnings.push(`Full paper context was estimated at ${contextTokens.toLocaleString()} tokens and the rendered request at ${requestTokens.toLocaleString()} input tokens, above ${budgetLabel}. ZotExtract scanned the full text with overlapping line-numbered evidence windows, collected relevant evidence, then answered from the collected context.`);
+                warnings.push(`The full paper was estimated at ${contextTokens.toLocaleString()} tokens. The answer request with ${requestTokens.toLocaleString()} input tokens and ${this.maxCompletionTokens(provider).toLocaleString()} reserved output tokens did not fit. ZotExtract used line-numbered evidence windows.`);
             }
 
             const fullText = String(context.fullText || '').trim();
@@ -120,8 +119,8 @@ var ZotExtractContext = {
                     usedEvidenceCollection: true,
                     usedFullContextAfterEmptyEvidence: true,
                     usedSlidingWindow: false,
-                    evidenceCollectionMode: 'single-window',
-                    evidenceWindowCount: 1,
+                    evidenceCollectionMode: collected.evidenceCollectionMode,
+                    evidenceWindowCount: collected.windowCount,
                     finalContextMode: 'full-line-context',
                     lineWindows: [{
                         windowIndex: 1,
@@ -134,7 +133,9 @@ var ZotExtractContext = {
                     ]
                 };
             }
-            const extractedText = this.formatCollectedLineEvidence(collected);
+            const { text: extractedText, radius } = await this.readerEvidenceWithNeighbors(
+                provider, context.metadata || '', promptText, collected, numberedLines
+            );
             const preparedText = await this.fitEvidenceAnswerContext(provider, context.metadata || '', extractedText, promptText, warnings);
             const evidenceCollectionMode = collected.evidenceCollectionMode || (collected.windowCount > 1 ? 'sliding-window' : 'single-window');
             const evidenceWindowCount = Number(collected.windowCount || collected.evidenceWindowCount || 0);
@@ -149,6 +150,7 @@ var ZotExtractContext = {
                 evidenceCollectionMode,
                 evidenceWindowCount,
                 finalContextMode: 'collected-evidence',
+                readerContextLines: radius,
                 lineWindows: collected.map(entry => ({
                     windowIndex: entry.windowIndex,
                     windowCount: entry.windowCount,
@@ -195,6 +197,43 @@ var ZotExtractContext = {
                 `Evidence ${entry.windowIndex}/${entry.windowCount} (${entry.range})`,
                 entry.text
             ].join('\n')).join('\n\n');
+        },
+
+        // Adjacent source lines help the reader interpret a citation. They are never added to
+        // the selector's citation list or highlighted as if the model had cited them.
+        async readerEvidenceWithNeighbors(provider, metadata, promptText, collected, records) {
+            const requested = Math.max(0, Math.min(4, Math.floor(provider.readerContextLines ?? 4)));
+            if (requested && collected.length) {
+                const positions = new Map(records.map((record, i) => [record.id, i]));
+                const anchors = new Map();
+                for (const entry of collected) {
+                    for (const line of entry.sourceLines || []) {
+                        const i = positions.get(line.id);
+                        if (i !== undefined && !anchors.has(i)) anchors.set(i, entry);
+                    }
+                }
+                // Reserve every cited line before adding neighbors, including across overlapping windows.
+                for (let radius = requested; anchors.size && radius > 0; radius--) {
+                    const owners = new Map(anchors);
+                    for (let distance = 1; distance <= radius; distance++) {
+                        for (const [i, entry] of anchors) {
+                            for (const j of [i - distance, i + distance]) {
+                                if (j >= 0 && j < records.length && !owners.has(j)) owners.set(j, entry);
+                            }
+                        }
+                    }
+                    const groups = new Map(collected.map(entry => [entry, []]));
+                    for (const i of [...owners.keys()].sort((a, b) => a - b)) groups.get(owners.get(i)).push(records[i]);
+                    const expanded = collected.filter(entry => groups.get(entry).length).map(entry => ({
+                        windowIndex: entry.windowIndex, windowCount: entry.windowCount,
+                        range: this.lineRecordRange(groups.get(entry)), text: this.formatNumberedLines(groups.get(entry))
+                    }));
+                    const text = this.formatCollectedLineEvidence(expanded);
+                    const context = this.buildEvidenceAnswerContext(metadata, text);
+                    if (await this.requestFitsContextWindowAsync(provider, context, promptText)) return { text, radius };
+                }
+            }
+            return { text: this.formatCollectedLineEvidence(collected), radius: 0 };
         },
 
         buildSlidingEvidenceContext(metadata, evidenceText) {
@@ -272,15 +311,12 @@ var ZotExtractContext = {
             const contextWindow = this.effectiveContextWindowTokens(provider);
             if (!Number.isFinite(contextWindow) || contextWindow <= 0) return 0;
             const usableWindow = this.usableContextWindowTokens(provider);
-            const promptReserve = this.estimateTokens([
-                provider.systemPrompt || this.defaultSystemPrompt,
-                this.renderPromptTemplate(this.wholePromptTemplate(provider), {
-                    question: promptText || '',
-                    context: ''
-                })
-            ].join('\n'), provider);
-            const outputReserve = Math.max(this.maxCompletionTokens(provider), 1200, Math.ceil(usableWindow * 0.15));
-            return Math.max(1000, usableWindow - promptReserve - outputReserve);
+            const scan = provider.generationStage === 'selector';
+            const prompt = scan ? this.renderPromptTemplate(this.chunkPromptTemplate(provider), {
+                question: promptText || '', context: '', windowIndex: 1, windowCount: 1, windowRange: 'L000001-L999999'
+            }) : promptText;
+            const promptReserve = this.requestInputTokens(provider, '', prompt, { rawUserPrompt: scan });
+            return Math.max(1, usableWindow - promptReserve - this.maxCompletionTokens(provider));
         },
 
         buildChatRequestText(provider, contextText, promptText, options = {}) {
@@ -314,7 +350,10 @@ var ZotExtractContext = {
         usableContextWindowTokens(provider, tokenInfo = null) {
             const contextWindow = this.effectiveContextWindowTokens(provider);
             if (!Number.isFinite(contextWindow) || contextWindow <= 0) return 0;
-            if (!this.isLocalProvider(provider)) return contextWindow;
+            if (!this.isLocalProvider(provider)) {
+                const plan = ZotExtractProviderSettings.generationPlan(provider);
+                return plan.maxInput ? Math.min(contextWindow, plan.maxInput + plan.total) : contextWindow;
+            }
             return Math.floor(contextWindow * (tokenInfo?.exact ? 0.9 : 0.75));
         },
 
@@ -422,6 +461,7 @@ var ZotExtractContext = {
         },
 
         tokenizerEndpointCandidates(provider) {
+            if (!this.isLocalProvider(provider)) return [];
             const id = this.inferProviderId(provider);
             const origin = this.providerOrigin(provider?.baseUrl || '');
             if (!origin) return [];
@@ -913,18 +953,9 @@ var ZotExtractContext = {
         },
 
         lineWindowCharBudget(provider, budgetTokens, promptText) {
-            const contextWindow = this.usableContextWindowTokens(provider);
-            const scanPromptReserve = this.estimateTokens([
-                provider?.systemPrompt || this.defaultSystemPrompt,
-                promptText || '',
-                'Scan this line-numbered paper window for evidence and return concise cited lines.'
-            ].join('\n'), provider);
-            const outputReserve = contextWindow ? Math.max(800, Math.ceil(contextWindow * 0.1)) : 800;
-            const availableTokens = contextWindow
-                ? Math.max(512, contextWindow - scanPromptReserve - outputReserve)
-                : budgetTokens;
-            const windowTokens = Math.max(512, Math.floor(Math.min(budgetTokens || availableTokens, availableTokens) * 0.72));
-            return Math.max(2000, Math.min(this.maxTextCharactersForProvider(provider), this.tokensToApproxCharacters(windowTokens, provider)));
+            const available = this.contextBudgetTokens(this.selectorProvider(provider), promptText) || budgetTokens || 512;
+            const windowTokens = Math.max(1, Math.floor(available * 0.72));
+            return Math.min(this.maxTextCharactersForProvider(provider), this.tokensToApproxCharacters(windowTokens, provider));
         },
 
         async evidenceCollectionWindowPlan(provider, numberedLines, promptText, budgetTokens, options = {}) {
@@ -933,10 +964,7 @@ var ZotExtractContext = {
             const allText = this.formatNumberedLines(lines);
             const allRange = this.lineRecordRange(lines);
             if (!options.forceSliding) {
-                const scanProvider = {
-                    ...provider,
-                    maxCompletionTokens: Math.min(this.maxCompletionTokens(provider), 500)
-                };
+                const scanProvider = this.selectorProvider(provider);
                 const prompt = this.renderPromptTemplate(this.chunkPromptTemplate(provider), {
                     question: promptText || '',
                     context: allText,
@@ -984,6 +1012,7 @@ var ZotExtractContext = {
         async collectRelevantLineEvidence(provider, numberedLines, promptText, budgetTokens, runState, warnings = [], options = {}) {
             const plan = await this.evidenceCollectionWindowPlan(provider, numberedLines, promptText, budgetTokens, options);
             const windows = plan.windows || [];
+            const scanProvider = this.selectorProvider(provider);
             const quoteIndex = this.buildEvidenceQuoteIndex(numberedLines);
             const collected = [];
             collected.evidenceCollectionMode = plan.mode || (windows.length > 1 ? 'sliding-window' : 'single-window');
@@ -998,13 +1027,9 @@ var ZotExtractContext = {
                     windowCount: windows.length,
                     windowRange: window.range
                 });
-                const scanProvider = {
-                    ...provider,
-                    maxCompletionTokens: Math.min(this.maxCompletionTokens(provider), 500)
-                };
                 let answer = '';
                 try {
-                    answer = await this.callWithProgress(scanProvider, window.text, prompt, runState, { rawUserPrompt: true });
+                    answer = await this.callWithProgress(scanProvider, window.text, prompt, runState, { rawUserPrompt: true, warnings });
                 } catch (e) {
                     if (runState?.cancelled) break;
                     failedWindows++;
@@ -1029,6 +1054,7 @@ var ZotExtractContext = {
                         windowCount: windows.length,
                         range: window.range,
                         text: sourceText,
+                        sourceLines: recovery.sourceLines,
                         scanAnswer: clean,
                         recovery: recovery.diagnostics,
                         recoveredQuoteCount: recovery.recoveredCount,

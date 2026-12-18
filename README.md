@@ -13,6 +13,7 @@
   <a href="https://github.com/SamyAteia/ZotExtract/releases"><img src="https://img.shields.io/github/v/release/SamyAteia/ZotExtract?style=flat-square" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License"></a>
   <a href="https://www.zotero.org/"><img src="https://img.shields.io/badge/Zotero-7--10-red?style=flat-square" alt="Zotero 7-10"></a>
+  <a href="https://zoteroplugins.org/p/zotextract"><img src="https://zoteroplugins.org/badge/zotextract.svg" alt="Zotero Plugins grade"></a>
 </p>
 
 ---
@@ -93,9 +94,33 @@ Closing the tab keeps the saved session; reopen it from **My ZotExtract Sessions
 Saved sessions also remain available there after restarting Zotero. Zotero 7 keeps
 the library-based session view.
 
-GPT-6 models use `max_completion_tokens` on the OpenAI endpoint. If reasoning is set to
-**None**, GPT-6 Astra and GPT-6.1 Sol use **Low**, their lowest supported effort. **Minimal**
-also uses **Low** for GPT-6 models.
+### Reasoning and output tokens
+
+Open **Zotero Settings → ZotExtract → Reasoning and output tokens**. Each stage has its own settings.
+
+| Stage | Reasoning on a new install | Output tokens |
+| --- | --- | ---: |
+| Select evidence | Off | 1,024 per window |
+| Generate the answer | Low | 2,048 per question |
+
+If you upgrade, your previous reasoning choice applies to answers. The selector starts with reasoning off.
+You can still inspect the short explanation and source lines in the result.
+
+The answer model receives up to four additional source lines before and after each selected passage.
+When space is tight, ZotExtract removes surrounding lines first. If the selected passages still exceed
+the limit, ZotExtract shortens the evidence from the end and shows a warning.
+The highlighted citations still point to the lines cited by the answer model.
+
+For answers on OpenAI, Gemini and OpenRouter, Low adds 4,096 tokens for reasoning to the
+2,048-token output target, for **6,144 tokens total**. Local models with effort levels add 1,024
+tokens at Low. On Ollama models with only an on/off switch, Low enables reasoning with a larger
+shared allowance. Settings show each stage’s total.
+Clear a token field to restore its default. On a small context window the total is reduced to leave room for the paper.
+
+Some models require reasoning. For example, GPT-6.2 Sol uses **Low** when you select **Off**.
+On OpenAI, LM Studio and Ollama, reasoning can consume part of the shared limit.
+On compatible llama.cpp, vLLM, Gemini 2.5 and OpenRouter endpoints, ZotExtract can also request a separate
+reasoning budget. Support varies by model and server. See the [provider details](docs/PROMPT_ARCHITECTURE.md#reasoning-and-token-limits).
 
 ### Built-In Question Sets
 
@@ -104,6 +129,8 @@ ZotExtract ships with question sets for Overview & Scope, Methods & Data, Result
 Question prompts are managed in the **Add extractions** view. The question editor contains **Question**, **Question set**, and **Prompt**.
 
 When possible, answers cite line IDs such as `L000123`. ZotExtract keeps the final answer easy to read and lets you expand the supporting lines when needed.
+
+ZotExtract recognizes citations even when the model uses bold text, groups several references in a bullet, or repeats the evidence heading. A list such as `L000012 and L000016` points to two lines. A range such as `L000012-L000016` includes the lines between them.
 
 During evidence collection, ZotExtract checks long quotations against the paper text. An unambiguous verbatim match can recover missing or incorrect line ranges, including wrapped passages. Only original source lines are passed to the answer stage; unmatched model commentary is not treated as a quotation from the paper.
 

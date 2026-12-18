@@ -306,9 +306,13 @@ async function runTests() {
     }
 
     console.log("ZotExtract defined.");
-    assert.strictEqual(context.ZotExtractProviderSettings.defaults().maxTextCharacters, 400000);
-    assert.strictEqual(context.ZotExtractProviderSettings.defaults().reasoningEffort, 'none');
-    assert.strictEqual(context.ZotExtractProviderSettings.defaults().timeoutSeconds, 120);
+    const freshProvider = context.ZotExtractProviderSettings.defaults();
+    assert.strictEqual(freshProvider.maxTextCharacters, 400000);
+    assert.strictEqual(freshProvider.selectorReasoningEffort, 'none');
+    assert.strictEqual(freshProvider.reasoningEffort, 'low');
+    assert.strictEqual(freshProvider.selectorOutputTokens, 1024);
+    assert.strictEqual(freshProvider.answerOutputTokens, 2048);
+    assert.strictEqual(freshProvider.timeoutSeconds, 120);
     assert.strictEqual(global.ZotExtract.defaultRequestTimeoutMs, 120000);
     assert.strictEqual(global.ZotExtract.truncateText('x'.repeat(400001)).maxLength, 400000);
     assert(context.ZotExtractPromptPresets.fieldPacks().length >= 5);
@@ -1645,7 +1649,11 @@ async function runTests() {
                 question: { questionId: `q-${id}`, prompt: 'Extract concise facts.' }
             }));
             const compactPlan = await global.ZotExtract.planRunConcurrency(concurrencyProvider, concurrencyJobs);
-            assert.strictEqual(compactPlan.concurrency, 4, 'Context-aware local planning should keep concurrency for compact requests.');
+            assert.strictEqual(compactPlan.concurrency, 3, 'With Low answer reasoning, three compact requests fit the estimated 12,800-token aggregate budget.');
+            const compactOffPlan = await global.ZotExtract.planRunConcurrency(
+                { ...concurrencyProvider, reasoningEffort: 'none' }, concurrencyJobs
+            );
+            assert.strictEqual(compactOffPlan.concurrency, 4, 'With reasoning off, all four compact requests should fit.');
             plannedContextText = 'Long local request context. '.repeat(1600);
             const longPlan = await global.ZotExtract.planRunConcurrency(concurrencyProvider, concurrencyJobs);
             assert.strictEqual(longPlan.concurrency, 1, 'Context-aware local planning should serialize long aggregate requests.');

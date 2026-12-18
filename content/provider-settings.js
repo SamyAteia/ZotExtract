@@ -5,7 +5,11 @@ var ZotExtractProviderSettings = {
         model: 'extensions.zotextract.model'
     },
     defaultMaxTextCharacters: 400000,
-    defaultReasoningEffort: 'none',
+    defaultReasoningEffort: 'low',
+    defaultSelectorReasoningEffort: 'none',
+    defaultSelectorOutputTokens: 1024,
+    defaultAnswerOutputTokens: 2048,
+    defaultHostedContextTokens: 12288,
     defaultOpenAIModel: 'gpt-5.4-nano',
     defaultSystemPrompt: 'You are a helpful research assistant. Return exactly the format requested by the user. Do not write a Thinking Process, analysis, plan, self-correction, tool call, hidden chain-of-thought, or extra prose outside the requested format.',
     defaultWholePromptTemplate: [
@@ -65,7 +69,7 @@ var ZotExtractProviderSettings = {
             contextWindowSource: '',
             concurrentRequests: 4,
             maxTextCharacters: this.defaultMaxTextCharacters,
-            reasoningEffort: this.defaultReasoningEffort,
+            ...this.generationSettings(),
             systemPrompt: this.defaultSystemPrompt,
             wholePromptTemplate: this.defaultWholePromptTemplate,
             chunkPromptTemplate: this.defaultChunkPromptTemplate
@@ -91,11 +95,16 @@ var ZotExtractProviderSettings = {
         provider.contextWindowTokens = this.normalizeContextWindowTokens(provider.contextWindowTokens);
         provider.maxContextWindowTokens = this.normalizeContextWindowTokens(provider.maxContextWindowTokens);
         provider.contextWindowSource = provider.contextWindowSource || '';
+        // Refresh only the old automatic estimate. Keep manual and reported limits intact.
+        if (provider.contextWindowSource === 'Conservative provider fallback'
+            && provider.contextWindowTokens === 12000 && provider.maxContextWindowTokens <= 12000
+            && this.isHostedProvider(provider)) {
+            provider.contextWindowTokens = this.defaultHostedContextTokens;
+            provider.maxContextWindowTokens = this.defaultHostedContextTokens;
+        }
         provider.concurrentRequests = this.normalizeConcurrentRequests(provider.concurrentRequests);
         provider.maxTextCharacters = this.normalizeMaxTextCharacters(provider.maxTextCharacters);
-        provider.reasoningEffort = Object.prototype.hasOwnProperty.call(provider, 'reasoningEffort')
-            ? this.normalizeReasoningEffort(provider.reasoningEffort)
-            : this.defaultReasoningEffort;
+        Object.assign(provider, this.generationSettings(provider));
         provider.systemPrompt = this.normalizeSystemPrompt(provider.systemPrompt);
         provider.wholePromptTemplate = this.normalizeWholePromptTemplate(provider.wholePromptTemplate);
         provider.chunkPromptTemplate = this.normalizeChunkPromptTemplate(provider.chunkPromptTemplate);
@@ -114,9 +123,7 @@ var ZotExtractProviderSettings = {
             contextWindowSource: provider?.contextWindowSource || '',
             concurrentRequests: this.normalizeConcurrentRequests(provider?.concurrentRequests),
             maxTextCharacters: this.normalizeMaxTextCharacters(provider?.maxTextCharacters),
-            reasoningEffort: Object.prototype.hasOwnProperty.call(provider || {}, 'reasoningEffort')
-                ? this.normalizeReasoningEffort(provider?.reasoningEffort)
-                : this.defaultReasoningEffort,
+            ...this.generationSettings(provider),
             systemPrompt: this.normalizeSystemPrompt(provider?.systemPrompt),
             wholePromptTemplate: this.normalizeWholePromptTemplate(provider?.wholePromptTemplate),
             chunkPromptTemplate: this.normalizeChunkPromptTemplate(provider?.chunkPromptTemplate)
@@ -136,6 +143,10 @@ var ZotExtractProviderSettings = {
         const name = String(provider?.name || '').trim().toLowerCase();
         const baseUrl = String(provider?.baseUrl || '').trim().toLowerCase();
         const combined = `${name} ${baseUrl}`;
+        if (baseUrl.includes('openrouter.ai')) return 'openrouter';
+        if (baseUrl.includes('generativelanguage.googleapis.com')) return 'google';
+        if (baseUrl.includes('api.openai.com')) return 'openai';
+        if (/\bvllm\b/.test(name)) return 'vllm';
         if (this.isLocalProvider(provider)) {
             if (combined.includes('lm studio') || /:123[4-6]\b/.test(combined)) return 'lm-studio';
             if (combined.includes('ollama') || combined.includes(':11434')) return 'ollama';
@@ -143,10 +154,18 @@ var ZotExtractProviderSettings = {
             if (combined.includes('jan') || combined.includes(':1337')) return 'jan';
             return 'openai-compatible-local';
         }
-        if (baseUrl.includes('openrouter.ai') || name === 'openrouter') return 'openrouter';
-        if (baseUrl.includes('generativelanguage.googleapis.com') || name.includes('google') || name.includes('gemini')) return 'google';
-        if (baseUrl.includes('api.openai.com') || name === 'openai') return 'openai';
+        if (name === 'openrouter') return 'openrouter';
+        if (name === 'ollama') return 'ollama';
+        if (name === 'lm studio') return 'lm-studio';
+        if (name === 'llama.cpp') return 'llama-cpp';
+        if (name === 'jan') return 'jan';
+        if (name.includes('google') || name.includes('gemini')) return 'google';
+        if (name === 'openai') return 'openai';
         return '';
+    },
+
+    isHostedProvider(provider, id = this.inferProviderId(provider)) {
+        return !this.isLocalProvider(provider) && ['openai', 'google', 'openrouter'].includes(id);
     },
 
     isLocalProvider(provider) {
@@ -180,7 +199,7 @@ var ZotExtractProviderSettings = {
 
     modelOptionsForProvider(provider) {
         const id = this.inferProviderId(provider);
-        if (id === 'google') return ['gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-2.5-pro'];
+        if (id === 'google') return ['gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-3.8-flash', 'gemini-2.5-pro'];
         if (id === 'openrouter') {
             return [
                 `openai/${this.defaultOpenAIModel}`,
@@ -190,7 +209,7 @@ var ZotExtractProviderSettings = {
             ];
         }
         if (id && id !== 'openai') return [];
-        return [this.defaultOpenAIModel, 'gpt-5.4-mini', 'gpt-5.5'];
+        return [this.defaultOpenAIModel, 'gpt-5.4-mini', 'gpt-5.5', 'gpt-6.2-sol'];
     },
 
     canonicalModelId(model) {
@@ -208,6 +227,8 @@ var ZotExtractProviderSettings = {
             id.replace(/^(openai|google)\//, '')
         ]));
         const exact = new Map([
+            ['gpt-6.2-sol', { contextWindowTokens: 1050000, maxInputTokens: 922000, maxOutputTokens: 128000, contextWindowSource: 'Known OpenAI model context' }],
+            ['gemini-3.8-flash', { contextWindowTokens: 1048576, maxOutputTokens: 65536, contextWindowSource: 'Known Gemini OpenAI-compatible model context' }],
             ['gpt-5.5', { contextWindowTokens: 1000000, maxOutputTokens: 128000, contextWindowSource: 'Known OpenAI model context' }],
             ['gpt-5.4', { contextWindowTokens: 1000000, maxOutputTokens: 128000, contextWindowSource: 'Known OpenAI model context' }],
             ['gpt-5.4-mini', { contextWindowTokens: 400000, maxOutputTokens: 128000, contextWindowSource: 'Known OpenAI model context' }],
@@ -259,6 +280,160 @@ var ZotExtractProviderSettings = {
         const normalized = String(value || '').trim().toLowerCase();
         const supported = new Set(['none', 'minimal', 'low', 'medium', 'high']);
         return supported.has(normalized) ? normalized : '';
+    },
+
+    normalizeTokenLimit(value, fallback = 0) {
+        const n = Math.round(Number(value));
+        return Number.isFinite(n) && n > 0 ? Math.min(n, 131072) : fallback;
+    },
+
+    generationSettings(provider = {}) {
+        // The original reasoning preference belongs to the answer stage on upgrade.
+        const effort = (key, fallback) => Object.prototype.hasOwnProperty.call(provider, key)
+            ? this.normalizeReasoningEffort(provider[key])
+            : fallback;
+        const legacy = this.normalizeTokenLimit(provider.maxCompletionTokens || provider.maxTokens);
+        return {
+            reasoningEffort: effort('reasoningEffort', this.defaultReasoningEffort),
+            selectorReasoningEffort: effort('selectorReasoningEffort', this.defaultSelectorReasoningEffort),
+            selectorOutputTokens: this.normalizeTokenLimit(provider.selectorOutputTokens,
+                legacy ? Math.min(legacy, this.defaultSelectorOutputTokens) : this.defaultSelectorOutputTokens),
+            answerOutputTokens: this.normalizeTokenLimit(provider.answerOutputTokens, legacy || this.defaultAnswerOutputTokens),
+            selectorReasoningTokens: this.normalizeTokenLimit(provider.selectorReasoningTokens),
+            answerReasoningTokens: this.normalizeTokenLimit(provider.answerReasoningTokens)
+        };
+    },
+
+    reasoningOptions(values) {
+        if (!Array.isArray(values)) return [];
+        return values.map(v => v === false || v === 'off' ? 'none' : v === true ? 'on' : v)
+            .filter(v => ['none', 'on', 'minimal', 'low', 'medium', 'high'].includes(v));
+    },
+
+    lmStudioReasoningOptions(model, modelId) {
+        const ids = [model.id, model.key, model.display_name, ...(model.loaded_instances || []).map(x => x.id)];
+        return ids.includes(modelId) ? this.reasoningOptions(model.capabilities?.reasoning?.allowed_options) : [];
+    },
+
+    isOpenAIReasoner(model) {
+        return /^(gpt-[56](?:[.\-]|$)|o[134](?:-|$))/.test(this.canonicalModelId(model).replace(/^openai\//, ''));
+    },
+
+    reasoningPolicy(provider, requested) {
+        const id = this.inferProviderId(provider);
+        const model = this.canonicalModelId(provider.model || this.defaultModelForProvider(provider)).replace(/^(openai|google)\//, '');
+        const openAIReasoner = this.isOpenAIReasoner(model);
+        const minimum = ['none', 'minimal'].includes(requested);
+        let effort = requested;
+        let numeric = '';
+        let control = 'effort';
+        if (id === 'openai' && !openAIReasoner) return { control: 'unavailable', effort: '', numeric };
+        if (id === 'openai' || (id === 'openrouter' && openAIReasoner)) {
+            if (/^(gpt-6|o[134])\b/.test(model) && minimum) effort = 'low';
+            if (/^gpt-5(?:$|-(mini|nano|\d{4})\b)/.test(model) && requested === 'none') effort = 'minimal';
+            if (/^gpt-5\./.test(model) && requested === 'minimal') effort = 'low';
+            if (/^gpt-5(?:\.2)?-pro\b/.test(model) && requested) effort = 'high';
+            if (/^gpt-5\.\d+-pro\b/.test(model) && minimum && effort !== 'high') effort = 'medium';
+        } else if (id === 'google' || (id === 'openrouter' && /^gemini-/.test(model))) {
+            if (/^gemini-2\.5-/.test(model)) {
+                if (/^gemini-2\.5-pro/.test(model) && requested === 'none') effort = 'minimal';
+                numeric = 'gemini';
+            } else if (/^gemini-[34][.-]/.test(model)) {
+                const supportsMinimal = /^gemini-3(?:\.[156])?-flash/.test(model);
+                if (minimum) effort = supportsMinimal ? 'minimal' : 'low';
+                if (/^gemini-3-pro/.test(model) && effort === 'medium') effort = 'low';
+            } else if (id === 'google') {
+                return { control: 'unavailable', effort: '', numeric };
+            }
+        } else if (id === 'lm-studio' || id === 'ollama') {
+            let allowed = this.reasoningOptions(provider.reasoningOptions);
+            // Some Ollama packages support a switch but omit thinking.values.
+            if (id === 'ollama' && !allowed.length) {
+                if (/^(?:liquidai\/)?lfm2\.5-2\.6b(?::|$)/.test(model)) allowed = ['on'];
+                if (/^(?:(?:openbmb\/)?minicpm5-2b|granite4\.2|gemma4)(?::|$)/.test(model)) allowed = ['none', 'on'];
+            }
+            if (allowed.length === 1 && allowed[0] === 'none') return { control: 'unavailable', effort: '', numeric };
+            if (effort && allowed.length && !allowed.includes(effort)) {
+                if (allowed.includes('on')) {
+                    control = 'toggle';
+                    effort = 'on';
+                } else {
+                    effort = ['minimal', 'low', 'medium', 'high'].find(v => allowed.includes(v)) || '';
+                }
+            } else if (minimum && /gpt-oss/.test(model) && !allowed.length) {
+                effort = 'low';
+            } else if (effort === 'minimal' && id === 'lm-studio') {
+                effort = 'low';
+            }
+        } else if (id === 'llama-cpp' || id === 'vllm') {
+            numeric = id;
+        } else if (id !== 'openrouter' && (!requested || requested === 'none')) {
+            return { control: 'default', effort: '', numeric };
+        }
+        if (id === 'openrouter') numeric = 'openrouter';
+        return { control, effort, numeric };
+    },
+
+    // One plan drives the preferences preview, input window sizing and the actual request.
+    generationPlan(provider, stage = provider.generationStage || 'answer') {
+        const settings = this.generationSettings(provider);
+        const selector = stage === 'selector';
+        const requested = selector ? settings.selectorReasoningEffort : settings.reasoningEffort;
+        const { effort, control, numeric } = this.reasoningPolicy(provider, requested);
+        const output = selector ? settings.selectorOutputTokens : settings.answerOutputTokens;
+        const custom = selector ? settings.selectorReasoningTokens : settings.answerReasoningTokens;
+        const automatic = { minimal: 512, low: 1024, medium: 2048, high: 4096, on: 2048 };
+        const enabled = effort !== 'none' && control !== 'unavailable' && control !== 'default';
+        const id = this.inferProviderId(provider);
+        let allowance = automatic[effort === 'on' ? requested : effort] || 2048;
+        if (control === 'toggle' && id === 'ollama') {
+            allowance = selector ? 15360 : 6144;
+        } else if (!selector && this.isHostedProvider(provider, id) && ['low', 'medium', 'high'].includes(effort)) {
+            // Hosted readers share a 6,144-token default cap across effort levels.
+            allowance = 4096;
+        }
+        const extra = enabled ? custom || allowance : 0;
+        const model = this.canonicalModelId(provider.model);
+        const known = ['openai', 'google'].includes(id) && this.knownContextForModel(model);
+        const declared = Number(provider.maxOutputTokens || known?.maxOutputTokens || 0);
+        const context = Number(provider.contextWindowTokens || 0);
+        // Keep room for document input even on a small loaded context.
+        const ceiling = Math.min(declared > 0 ? declared : Infinity,
+            context > 0 ? Math.floor(context * (this.isLocalProvider(provider) ? 0.375 : 0.5)) : Infinity);
+        const total = Math.max(1, Math.min(output + extra, ceiling));
+        const room = Math.max(0, total - output);
+        let budget = 0;
+        const params = {};
+        if (effort && numeric === 'gemini') {
+            const min = model.includes('-pro') ? 128 : model.includes('flash-lite') ? 512 : 1;
+            const max = model.includes('-pro') ? 32768 : 24576;
+            budget = Math.min(room, max);
+            if (!enabled || budget >= min) {
+                params.extra_body = { google: { thinking_config: { thinking_budget: budget } } };
+            } else {
+                budget = 0;
+                params.reasoning_effort = 'low';
+            }
+        } else if (effort && id === 'google') {
+            params.extra_body = { google: { thinking_config: { thinking_level: effort } } };
+        } else if (effort && id === 'openrouter') {
+            if (enabled && custom && room > 0) {
+                budget = room;
+                params.reasoning = { max_tokens: budget };
+            } else {
+                params.reasoning = enabled ? { effort } : { enabled: false };
+            }
+        } else if (effort) {
+            params.reasoning_effort = effort === 'on' ? 'medium' : effort;
+            if (numeric === 'llama-cpp' || numeric === 'vllm') {
+                params.chat_template_kwargs = { enable_thinking: enabled };
+                if (room && (numeric === 'llama-cpp' || custom)) {
+                    budget = room;
+                    params[numeric === 'llama-cpp' ? 'reasoning_budget_tokens' : 'thinking_token_budget'] = budget;
+                }
+            }
+        }
+        return { stage, requested, effort, control, output, extra, total, budget, params, maxInput: known?.maxInputTokens || 0 };
     },
 
     normalizeSystemPrompt(value) {

@@ -20,6 +20,10 @@
         .card { background: var(--ze-surface); border: 1px solid var(--ze-border); border-radius: 6px; padding: 16px; margin-bottom: 16px; }
         .group { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
         .group.full { grid-template-columns: 1fr; }
+        .generation-stage { min-width: 0; }
+        .generation-stage label { margin-top: 9px; }
+        .generation-stage input:disabled { opacity: 0.6; }
+        .generation-stage .hint { margin-top: 8px; }
         .stack { display: flex; flex-direction: column; gap: 12px; }
         .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
         label { display: block; font-weight: 600; margin-bottom: 4px; }
@@ -94,6 +98,49 @@
                     <div id="contextWindowReadout" class="context-readout"><strong>Context window:</strong> Unknown. Discover a local server or check from advanced settings.</div>
                 </div>
             </div>
+            <details class="advanced" id="generationConfig">
+                <summary>Reasoning and output tokens</summary>
+                <div class="advanced-body">
+                    <p class="hint">Each stage has its own settings. The answer still includes a short explanation when model reasoning is off.</p>
+                    <div class="group" style="margin-top:12px">
+                        <div class="generation-stage" role="group" aria-labelledby="selectorTitle">
+                            <h3 id="selectorTitle">1. Select evidence</h3>
+                            <label for="selectorReasoningEffort">Reasoning</label>
+                            <select id="selectorReasoningEffort">
+                                <option value="none">Off (default)</option>
+                                <option value="">Provider default</option>
+                                <option value="minimal">Minimal</option>
+                                <option value="low">Low</option>
+                                <option value="medium">Medium</option>
+                                <option value="high">High</option>
+                            </select>
+                            <label for="selectorOutputTokens">Output tokens per window</label>
+                            <input type="number" id="selectorOutputTokens" min="1" max="131072" step="1" placeholder="1024" />
+                            <label for="selectorReasoningTokens">Extra reasoning tokens</label>
+                            <input type="number" id="selectorReasoningTokens" min="1" max="131072" step="1" placeholder="Auto" />
+                            <p id="selectorGenerationInfo" class="hint" aria-live="polite"></p>
+                        </div>
+                        <div class="generation-stage" role="group" aria-labelledby="answerTitle">
+                            <h3 id="answerTitle">2. Generate the answer</h3>
+                            <label for="reasoningEffort">Reasoning</label>
+                            <select id="reasoningEffort">
+                                <option value="none">Off</option>
+                                <option value="">Provider default</option>
+                                <option value="minimal">Minimal</option>
+                                <option value="low">Low (default)</option>
+                                <option value="medium">Medium</option>
+                                <option value="high">High</option>
+                            </select>
+                            <label for="answerOutputTokens">Output tokens</label>
+                            <input type="number" id="answerOutputTokens" min="1" max="131072" step="1" placeholder="2048" />
+                            <label for="answerReasoningTokens">Extra reasoning tokens</label>
+                            <input type="number" id="answerReasoningTokens" min="1" max="131072" step="1" placeholder="Auto" />
+                            <p id="answerGenerationInfo" class="hint" aria-live="polite"></p>
+                        </div>
+                    </div>
+                    <p class="hint" style="margin-top:12px">Clear a token field to restore its default. On models with a shared limit, reasoning can use some of the space intended for visible text.</p>
+                </div>
+            </details>
             <details class="advanced" id="advancedProviderConfig">
                 <summary>Advanced provider configuration</summary>
                 <div class="advanced-body">
@@ -130,18 +177,6 @@
                             <label for="concurrentRequests">Concurrent requests</label>
                             <input type="number" id="concurrentRequests" min="1" max="16" step="1" placeholder="4" />
                             <p class="hint">How many extraction cells ZotExtract may process at once. Local providers often work well with 1-4; remote providers may allow more.</p>
-                        </div>
-                        <div>
-                            <label for="reasoningEffort">Reasoning effort</label>
-                            <select id="reasoningEffort">
-                                <option value="">Provider default</option>
-                                <option value="none">None (default)</option>
-                                <option value="minimal">Minimal</option>
-                                <option value="low">Low</option>
-                                <option value="medium">Medium</option>
-                                <option value="high">High</option>
-                            </select>
-                            <p class="hint">ZotExtract disables model-side reasoning by default and asks for a short visible reasoning section in the final answer. Choose Provider default or another effort only when your provider needs it.</p>
                         </div>
                         <div>
                             <label for="maxTextCharacters">Full-text character cap</label>

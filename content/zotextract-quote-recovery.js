@@ -46,35 +46,30 @@ var ZotExtractQuoteRecovery = {
     evidenceRecoveryEntries(scanAnswer, parsedEvidence = []) {
         const raw = String(scanAnswer || '').trim();
         const sections = this.extractSectionMarkers(raw);
-        if (!sections.has('context') && /^[\[{]/.test(raw.replace(/^```(?:json)?\s*/i, ''))) return parsedEvidence;
-        const text = raw;
-        let inContext = sections.size === 0;
+        if (!sections.size && /^(?:\{|\[\s*[{"])/.test(raw.replace(/^\x60{3}(?:json)?\s*/i, ''))) {
+            return parsedEvidence;
+        }
+        const text = sections.size ? sections.get('context') || '' : raw;
         const entries = [];
         let pending = null;
         const flush = () => {
-            if (pending && (pending.lines || pending.note.trim())) entries.push(pending);
+            if (pending) {
+                const note = pending.note.trim();
+                for (const lines of pending.ranges) entries.push({ lines, note });
+                if (!pending.ranges.length && note) entries.push({ lines: '', note });
+            }
             pending = null;
         };
         for (const original of text.split(/\r?\n/)) {
-            let line = original.trim();
-            const heading = line.match(/^##\s*(reasoning|context|answer)\s*$/i);
-            if (heading) { flush(); inContext = heading[1].toLowerCase() === 'context'; continue; }
-            if (!inContext) continue;
-            if (!line || /^##|^```/.test(line)) { flush(); continue; }
-            line = line.replace(/^[-*•]\s+/, '');
-            const match = this.lineCitationPattern().exec(line);
-            if (match && match.index === 0) {
-                flush();
-                pending = { lines: this.normalizeLineRanges(match[0])[0] || '',
-                    note: line.slice(match[0].length).replace(/^\s*[-–:;,]\s*/, '') };
-            } else if (pending) {
-                pending.note += '\n' + line;
-            } else {
-                pending = { lines: '', note: line };
-            }
+            const line = original.trim();
+            if (!line || /^(?:##|\x60{3})/.test(line)) { flush(); continue; }
+            const parts = this.evidenceLineParts(line, sections.has('context'));
+            if (parts.ranges.length || parts.bullet) flush();
+            if (pending) pending.note += '\n' + parts.note;
+            else pending = parts;
         }
         flush();
-        return entries.length ? entries : parsedEvidence;
+        return entries;
     },
 
     findEvidenceQuote(index, quote, citedRange = '') {
@@ -157,7 +152,7 @@ var ZotExtractQuoteRecovery = {
                 }
             }
         }
-        return { text: this.formatNumberedLines(selected), evidence: accepted, diagnostics,
+        return { text: this.formatNumberedLines(selected), sourceLines: selected, evidence: accepted, diagnostics,
             recoveredCount: diagnostics.filter(entry => entry.status === 'quote-recovered').length,
             discardedCount: diagnostics.filter(entry => entry.status === 'discarded').length };
     }

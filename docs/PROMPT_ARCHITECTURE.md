@@ -123,6 +123,12 @@ model-rewritten quotations. Per-window recovery diagnostics record the original 
 ranges. Existing context-budget limits and the full-context fallback after an empty evidence
 pass continue to apply.
 
+The section parser and quote recovery share a citation parser. It reads Markdown emphasis,
+numbered bullets, and groups such as `(L000012; L000016)` and `L000012/L000016`.
+Within a context section, a list item or parenthetical reference can cite six-digit line IDs
+after a description. If a response repeats the context heading, ZotExtract uses every context
+section. Separate citations such as `L000012 and L000016` select just those two lines.
+
 Citation ranges must have an explicit end line marker (for example, `L12-L15`),
 a six-digit end ID (`L000012-000015`), or a word separator (`lines 12 through 15`).
 A short number after a dash is note text: `L008251 - 32. Team, D., ...` cites only
@@ -130,6 +136,47 @@ A short number after a dash is note text: `L008251 - 32. Team, D., ...` cites on
 When a quotation cannot be verified, the citation is intersected with its original
 scan window before source text is collected. Only a verified quotation may recover
 a source span outside that window.
+
+## Reasoning and Token Limits
+
+The evidence selector and answer generator use the same model with independent generation settings.
+The existing `reasoningEffort` preference controls the answer and defaults to `low` on new profiles.
+Saved choices, including explicit Off and provider default, are preserved. `selectorReasoningEffort` defaults to
+`none`. Visible explanations in the answer template are independent of these settings.
+
+The generation plan adds an allowance for reasoning to the output target. For answers on OpenAI,
+Gemini and OpenRouter, Low, Medium and High each allow 4,096 extra tokens. With the default
+2,048 output tokens the combined cap is 6,144. When ZotExtract lacks a context size for a hosted
+model, its conservative fallback is 12,288 tokens. A reported or manually set limit takes precedence.
+
+For evidence selection and local models with effort levels, the automatic allowance is 512 tokens
+for Minimal, 1,024 for Low, 2,048 for Medium or the provider default, and 4,096 for High.
+Ollama models with a boolean switch have no Low effort setting. When enabled, their allowance is
+6,144 tokens for answers and 15,360 for scans. At a local context of 16,384 tokens, the generation
+ceiling limits each enabled stage to 6,144 tokens total. A custom allowance overrides automatic values.
+The effective total respects reported model output limits and leaves at least half the conservative
+context window for input. For local models the conservative estimate uses 75% of the configured
+context. The evidence window planner uses the selector total. Fitting the recovered lines for the
+answer uses the answer total.
+
+The reader receives up to four nonempty original lines on either side of each recovered source span.
+The handoff keeps the original identifiers, merges overlapping neighborhoods and reduces the radius
+until the request fits. At zero it uses the original evidence and its existing fit procedure.
+Reader citations and the evidence highlighted in the PDF remain separate from this expansion.
+
+| Chat endpoint | How ZotExtract requests reasoning |
+| --- | --- |
+| [OpenAI](https://developers.openai.com/api/docs/guides/reasoning) | Reasoning models use `reasoning_effort` and a shared `max_completion_tokens`. Where off is unavailable, the preview shows the requested replacement effort. |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility) and [LM Studio](https://lmstudio.ai/docs/developer/rest/list) | Use the OpenAI-compatible effort setting and shared `max_tokens`. When reported, model capabilities distinguish a simple switch from named effort levels. |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | Request the thinking flag in the chat template, effort and, when enabled, `reasoning_budget_tokens` on recent servers. |
+| [vLLM](https://docs.vllm.ai/en/latest/features/reasoning_outputs/) | Use the provider name **vLLM**. Set an explicit extra allowance to send `thinking_token_budget`. This requires a compatible reasoning parser and template. |
+| [Gemini](https://ai.google.dev/gemini-api/docs/openai) | Use the Google thinking configuration on the OpenAI-compatible endpoint. Gemini 2.5 accepts a numeric budget. Gemini 3 and 4 require reasoning and use levels. |
+| [OpenRouter](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens) | Use the nested reasoning object. A custom extra allowance requests a numeric budget in place of effort. Routing and model support determine how it is applied. |
+| Jan and other compatible endpoints | Default to standard `max_tokens`. Choosing a specific effort opts into `reasoning_effort`. The server controls whether thinking runs when the endpoint has no known off switch. |
+
+A shared cap cannot guarantee a particular number of visible tokens. If reasoning consumes the
+response allowance, reduce the effort or increase the allowance. Choose **Provider default** to omit
+reasoning parameters on servers that reject them.
 
 ## Provider Calls
 

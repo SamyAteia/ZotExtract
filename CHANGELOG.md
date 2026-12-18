@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-18
+
+### Added
+
+- Set reasoning effort, output tokens and extra reasoning tokens separately for evidence selection and answer generation in **Settings → ZotExtract → Reasoning and output tokens**.
+- See the total token limit for each stage and whether the model requires reasoning, shares one limit for reasoning and visible text, or needs a smaller allowance to fit its context window.
+- Added provider-specific reasoning controls for Ollama, LM Studio, llama.cpp, vLLM, OpenAI, Gemini and OpenRouter.
+
+### Changed
+
+- Evidence selection now requests reasoning off and 1,024 output tokens per window. New profiles request Low reasoning and 2,048 output tokens per answer. Upgrades keep your previous reasoning choice for answers.
+- OpenAI, Gemini and OpenRouter readers default to 6,144 tokens per answer including reasoning, subject to model and context limits.
+- The answer model receives up to four additional source lines on each side of a selected passage. ZotExtract keeps the original line numbers and removes neighboring lines first when space is limited.
+- Window planning and model requests now use the same token allowance for each stage. Ollama models with an on/off reasoning switch receive a larger shared allowance when reasoning is enabled.
+- Improved model detection in LM Studio and Ollama. ZotExtract now reports empty or truncated responses and identifies the affected stage.
+
+### Fixed
+
+- Preserved grouped citations, Markdown-formatted references and repeated evidence sections. References joined by “and” select only the named lines.
+- Kept evidence citations separate from reasoning and answer sections, including when a section is empty.
+- Applied the reduced context budget to the answer request when retrying after a context limit error.
+
 ## [1.1.0] - 2026-10-16
 
 ### Added
@@ -76,6 +98,7 @@ Alpha release for early testing.
 - Result notes saved under processed Zotero items.
 - NFDIxCS branding and funding acknowledgement.
 
+[1.2.0]: https://github.com/SamyAteia/ZotExtract/releases/tag/v1.2.0
 [1.1.0]: https://github.com/SamyAteia/ZotExtract/releases/tag/v1.1.0
 [1.0.1]: https://github.com/SamyAteia/ZotExtract/releases/tag/v1.0.1
 [1.0.0]: https://github.com/SamyAteia/ZotExtract/releases/tag/v1.0.0

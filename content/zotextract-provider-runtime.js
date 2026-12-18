@@ -20,6 +20,8 @@ var ZotExtractProviderRuntime = {
             const contextInfo = detected?.contextWindowTokens ? detected : this.fallbackProviderContextWindow(resolved);
             if (!contextInfo?.contextWindowTokens) return resolved;
 
+            resolved.maxOutputTokens = contextInfo.maxOutputTokens || 0;
+            resolved.reasoningOptions = contextInfo.reasoningOptions || [];
             resolved.contextWindowTokens = contextInfo.contextWindowTokens;
             resolved.maxContextWindowTokens = contextInfo.maxContextWindowTokens || contextInfo.contextWindowTokens;
             resolved.contextWindowSource = contextInfo.contextWindowSource || 'Detected provider context';
@@ -35,6 +37,7 @@ var ZotExtractProviderRuntime = {
 
         async detectProviderContextWindow(provider) {
             const id = this.inferProviderId(provider);
+            if (!this.isLocalProvider(provider) && id !== 'openrouter') return null;
             if (id === 'lm-studio') return this.detectLmStudioContextWindow(provider);
             if (id === 'ollama') return this.detectOllamaContextWindow(provider);
             if (id === 'llama-cpp') return this.detectLlamaCppContextWindow(provider);
@@ -45,8 +48,8 @@ var ZotExtractProviderRuntime = {
         async detectLmStudioContextWindow(provider) {
             const origin = this.providerOrigin(provider.baseUrl);
             const endpoints = [
-                { url: `${origin}/api/v0/models`, kind: 'v0' },
-                { url: `${origin}/api/v1/models`, kind: 'v1' }
+                { url: `${origin}/api/v1/models`, kind: 'v1' },
+                { url: `${origin}/api/v0/models`, kind: 'v0' }
             ];
             for (const endpoint of endpoints) {
                 try {
@@ -62,6 +65,7 @@ var ZotExtractProviderRuntime = {
                         return {
                             contextWindowTokens: loadedContext,
                             maxContextWindowTokens: maxContext || loadedContext,
+                            reasoningOptions: ZotExtractProviderSettings.lmStudioReasoningOptions(model, provider.model),
                             contextWindowSource: 'LM Studio loaded model context'
                         };
                     }
@@ -72,7 +76,7 @@ var ZotExtractProviderRuntime = {
 
         findLmStudioModel(data, modelId, kind) {
             const models = kind === 'v1' ? (data?.models || []) : (data?.data || []);
-            const ids = model => [model.id, model.key, model.display_name].filter(Boolean);
+            const ids = model => [model.id, model.key, model.display_name, ...(model.loaded_instances || []).map(x => x.id)].filter(Boolean);
             return models.find(model => ids(model).includes(modelId))
                 || models.find(model => model.loaded_context_length || model.loaded_instances?.length)
                 || models[0]
@@ -93,6 +97,7 @@ var ZotExtractProviderRuntime = {
                 return context ? {
                     contextWindowTokens: context,
                     maxContextWindowTokens: context,
+                    reasoningOptions: ZotExtractProviderSettings.reasoningOptions(data?.thinking?.values),
                     contextWindowSource: 'Ollama model metadata'
                 } : null;
             } catch (_) {
@@ -172,7 +177,8 @@ var ZotExtractProviderRuntime = {
                 };
             }
             return {
-                contextWindowTokens: 12000,
+                contextWindowTokens: ZotExtractProviderSettings.isHostedProvider(provider, id)
+                    ? ZotExtractProviderSettings.defaultHostedContextTokens : 12000,
                 maxContextWindowTokens: 0,
                 contextWindowSource: 'Conservative provider fallback'
             };
@@ -202,8 +208,7 @@ var ZotExtractProviderRuntime = {
         },
 
         isLocalProvider(provider) {
-            const value = String(provider?.baseUrl || '').toLowerCase();
-            return /localhost|127\.0\.0\.1|0\.0\.0\.0|host\.docker\.internal/.test(value);
+            return ZotExtractProviderSettings.isLocalProvider(provider);
         },
 
         providerOrigin(baseUrl) {
@@ -528,7 +533,9 @@ var ZotExtractProviderRuntime = {
             } else if (typeof relevant === 'string') {
                 add(relevant, relevant);
             }
-            if (!entries.length) return this.extractLineRangesFromText(JSON.stringify(value || {}));
+            if (!entries.length && value?.relevant_context == null && value?.relevantContext == null && value?.evidence == null) {
+                return this.extractLineRangesFromText(JSON.stringify(value || {}));
+            }
             const seen = new Set();
             return entries.filter(entry => {
                 const key = `${entry.lines}:${entry.note}`;
@@ -565,7 +572,8 @@ var ZotExtractProviderRuntime = {
             const prefix = '(?:Line[ \\t]+Numbers?|Line[ \\t]+No\\.?|Lines?|L)';
             const space = '[ \\t]*';
             const marker = `${prefix}\\.?${space}[:#]?${space}`;
-            const separator = '(?:[-–]|to|through|thru|and)';
+            // "L12 and L19" names two lines. Only explicit ranges include intervening lines.
+            const separator = '(?:[-‐‑–—]|to|through|thru)';
             // A short number after a dash can start the note (e.g. "32. Team"
             // or "48 participants"), not a range. Require a marked/padded end
             // ID, or an explicit word separator such as "through".
@@ -664,7 +672,7 @@ var ZotExtractProviderRuntime = {
 
         extractSectionMarkers(text) {
             const source = String(text || '');
-            const markerPattern = /(?:^|\n)[ \t]*##[ \t]*(reasoning|context|answer)[ \t]*(?:##)?[ \t]*(?:\r?\n|$)/gi;
+            const markerPattern = /^[ \t]*(?:#{2,3}[ \t]*(?:\*\*)?|\*\*)(reasoning|context|answer)[ \t]*:?(?:\*\*)?[ \t]*:?[ \t]*(?:##)?[ \t]*\r?$/gim;
             const matches = [];
             let match;
             while ((match = markerPattern.exec(source))) {
@@ -679,7 +687,10 @@ var ZotExtractProviderRuntime = {
                 const current = matches[index];
                 const next = matches[index + 1];
                 const end = next ? next.markerStart : source.length;
-                sections.set(current.name, source.slice(current.contentStart, end).trim());
+                const content = source.slice(current.contentStart, end).trim();
+                // Some selectors repeat the context heading for each group of citations.
+                const previous = current.name === 'context' && sections.get('context');
+                sections.set(current.name, previous ? previous + '\n\n' + content : content);
             }
             return sections;
         },
@@ -697,19 +708,48 @@ var ZotExtractProviderRuntime = {
             return answerText;
         },
 
+        /** Keep independent references separate and restrict inline matches to evidence lists and groups. */
+        evidenceLineParts(source, allowInline) {
+            const original = String(source || '').trim().replace(/^(?:>[ \t]*)+/, '');
+            const bullet = original.match(/^(?:[-*+•]|\d{1,3}[.)])[ \t]+/);
+            const line = original.slice(bullet?.[0].length || 0)
+                .replace(/[*_\x60]{1,3}(?=L\d{1,6}\b|L\d{1,6}_)/gi, '')
+                .replace(/(L\d{1,6})[*_\x60]{1,3}/gi, '$1');
+            const ranges = new Set();
+            const pattern = this.lineCitationPattern();
+            let lastEnd = 0;
+            const note = line.replace(pattern, (match, start, end, bare, bareEnd, offset) => {
+                const before = line.slice(0, offset);
+                const leading = /^[\s*_\x60\[(]*$/.test(before);
+                const explicit = /^L\d{6}\b/i.test(match);
+                const inList = ranges.size && /^[\s,;/&()\[\]*_\x60]*(?:and[ \t]+)?$/i.test(before.slice(lastEnd));
+                const inline = allowInline && explicit && (bullet || /[\[(][^\])]*$/.test(before));
+                if (!leading && !inList && !inline) return match;
+                if (!leading && !start) return match;
+                if (!leading && /\bwindow\s*(?:\d+\s*\/\s*\d+)?\s*[:(\[]?\s*$/i.test(before)) return match;
+                const first = start || bare;
+                const last = end || bareEnd || first;
+                ranges.add(this.normalizeLineRange('L' + first.padStart(6, '0'), 'L' + last.padStart(6, '0')));
+                lastEnd = offset + match.length;
+                return '';
+            });
+            return {
+                ranges: [...ranges],
+                bullet: !!bullet,
+                note: ranges.size ? note
+                    .replace(/[\[(][\s,;/&]*(?:and\s*)?[\])]/gi, ' ')
+                    .replace(/^[\s*_\x60,;/&]*(?:and\s+)?(?:[-‐‑–—:]\s*)?[*_\x60]*/i, '')
+                    .trim() : line
+            };
+        },
+
         evidenceEntriesFromSection(text) {
             const entries = [];
-            const addLine = line => {
-                const ranges = this.normalizeLineRanges(line);
-                if (!ranges.length) return;
-                const note = String(line || '')
-                    .replace(this.lineCitationPattern(), '')
-                    .replace(/^[-–:;,\s*•]+/, '')
-                    .trim();
+            for (const line of String(text || '').split(/\r?\n/)) {
+                const { ranges, note } = this.evidenceLineParts(line, true);
                 for (const lines of ranges) entries.push({ lines, note });
-            };
-            for (const line of String(text || '').split(/\r?\n/)) addLine(line);
-            if (!entries.length) return this.extractLineRangesFromText(text);
+            }
+
             const seen = new Set();
             return entries.filter(entry => {
                 const key = `${entry.lines}:${entry.note}`;
@@ -900,9 +940,9 @@ var ZotExtractProviderRuntime = {
             if (this.shouldSendChatTemperature(provider)) {
                 body.temperature = Number.isFinite(Number(provider.temperature)) ? Number(provider.temperature) : 0.2;
             }
-            body[this.chatMaxTokensParameter(provider)] = this.maxCompletionTokens(provider);
-            const reasoningEffort = this.chatReasoningEffort(provider);
-            if (reasoningEffort) body.reasoning_effort = reasoningEffort;
+            const plan = ZotExtractProviderSettings.generationPlan(provider);
+            body[this.chatMaxTokensParameter(provider)] = plan.total;
+            Object.assign(body, plan.params);
 
             Zotero.debug(`[ZotExtract] Calling ${url} with model ${body.model}`);
 
@@ -932,7 +972,18 @@ var ZotExtractProviderRuntime = {
                 throw new Error('Failed to parse API response: ' + parseError.message);
             }
 
-            return data.choices?.[0]?.message?.content || '';
+            const choice = data.choices?.[0];
+            const content = choice?.message?.content || '';
+            const stage = plan.stage === 'selector' ? 'Evidence selection' : 'Answer generation';
+            if (choice?.finish_reason === 'length') {
+                const message = `${stage} reached its ${plan.total}-token limit. Increase its token allowance or reduce reasoning in ZotExtract settings.`;
+                if (!content.trim() || !options.warnings) throw new Error(message);
+                options.warnings.push(message);
+            }
+            if (!content.trim()) {
+                throw new Error(`${stage} returned no visible text. Check the model's reasoning setting and token limit.`);
+            }
+            return content;
         },
 
         defaultChatModel(provider) {
@@ -950,7 +1001,7 @@ var ZotExtractProviderRuntime = {
         },
 
         isOpenAIReasoningStyleModel(provider) {
-            return /^(gpt-[56](?:[.\-]|$)|o[34])/.test(this.chatModelKey(provider));
+            return ZotExtractProviderSettings.isOpenAIReasoner(this.chatModelKey(provider));
         },
 
         chatMaxTokensParameter(provider) {
@@ -971,25 +1022,8 @@ var ZotExtractProviderRuntime = {
             return /context (size|length|window).*exceed|context.*too large|maximum context|too many tokens|n_ctx/.test(text);
         },
 
-        chatReasoningEffort(provider) {
-            const reasoningEffort = this.normalizeReasoningEffort(provider?.reasoningEffort);
-            if (!reasoningEffort) return '';
-            const id = this.inferProviderId(provider);
-            const model = this.chatModelKey(provider);
-            if (id === 'openai' && /^gpt-6(?:[.\-]|$)/.test(model)) {
-                if (reasoningEffort === 'minimal') return 'low';
-                if (reasoningEffort === 'none' && /^gpt-(?:6-astra|6\.1-sol)(?:-|$)/.test(model)) return 'low';
-            }
-            if (reasoningEffort === 'none') {
-                if (id === 'lm-studio') return 'none';
-                if (id === 'openai' && this.isOpenAIReasoningStyleModel(provider)) return 'none';
-                return '';
-            }
-            if (id === 'openai') return this.isOpenAIReasoningStyleModel(provider) ? reasoningEffort : '';
-            if (id === 'google') return reasoningEffort === 'minimal' ? '' : reasoningEffort;
-            if (id === 'openrouter') return '';
-            if (!this.isLocalProvider(provider)) return '';
-            return reasoningEffort;
+        selectorProvider(provider) {
+            return { ...provider, generationStage: 'selector' };
         },
 
         conservativeRetryProvider(provider) {
@@ -997,27 +1031,12 @@ var ZotExtractProviderRuntime = {
             if (!Number.isFinite(contextWindow) || contextWindow <= 0) return provider;
             return {
                 ...provider,
-                contextWindowTokens: Math.max(2048, Math.floor(contextWindow * 0.72)),
-                maxCompletionTokens: this.maxCompletionTokens(provider)
+                contextWindowTokens: Math.min(contextWindow, Math.max(2048, Math.floor(contextWindow * 0.72)))
             };
         },
 
         maxCompletionTokens(provider) {
-            const raw = Number(provider?.maxCompletionTokens || provider?.maxTokens);
-            if (Number.isFinite(raw) && raw > 0) return Math.max(128, Math.min(8192, Math.round(raw)));
-            const contextWindow = this.effectiveContextWindowTokens(provider);
-            if (Number.isFinite(contextWindow) && contextWindow > 0) {
-                return Math.max(1200, Math.min(3000, Math.floor(contextWindow * 0.18)));
-            }
-            return 1200;
-        },
-
-        normalizeReasoningEffort(value) {
-            if (typeof ZotExtractProviderSettings !== 'undefined' && ZotExtractProviderSettings.normalizeReasoningEffort) {
-                return ZotExtractProviderSettings.normalizeReasoningEffort(value);
-            }
-            const normalized = String(value || '').trim().toLowerCase();
-            return ['none', 'minimal', 'low', 'medium', 'high'].includes(normalized) ? normalized : '';
+            return ZotExtractProviderSettings.generationPlan(provider).total;
         },
 
         requestTimeoutMs(provider) {
